@@ -78,6 +78,23 @@ th:first-child,td:first-child{text-align:left}
 th{color:var(--muted); font-size:10px; text-transform:uppercase; font-weight:600; background:#f8fafb}
 .scroll-x{overflow-x:auto; -webkit-overflow-scrolling:touch}
 .hidden{display:none!important}
+.isc-item{background:var(--card); border:1px solid rgba(255,255,255,.35); border-left:4px solid #f57c00; border-radius:var(--radius); padding:12px 14px; margin-bottom:10px; box-shadow:0 2px 8px rgba(6,21,48,.25)}
+.isc-item.atraso{border-left-color:var(--red)}
+.isc-nome{font-size:15px; font-weight:600; color:var(--text)}
+.isc-botoes{display:flex; gap:8px; margin-top:10px}
+.isc-col{flex:1; min-width:0; text-align:center}
+.isc-btn{width:100%; border:none; border-radius:10px; padding:10px 4px; font-size:13px; font-weight:700; color:#fff; cursor:pointer; line-height:1.25}
+.isc-btn small{display:block; font-size:10px; font-weight:500; opacity:.95; margin-top:2px}
+.isc-btn.hoje,.isc-btn.atraso{background:linear-gradient(180deg,#ff9a2e,#f57c00); box-shadow:0 1px 3px rgba(0,0,0,.2)}
+.isc-btn.atraso{box-shadow:0 0 0 3px rgba(217,83,79,.55)}
+.isc-btn.feito{background:linear-gradient(180deg,#8fc63f,#67a816)}
+.isc-btn.espera{background:#e3e7ec; color:#8b939c; cursor:not-allowed}
+.isc-btn:active:not(:disabled){transform:scale(.97)}
+.isc-desf{font-size:10px; color:var(--muted); text-decoration:underline; cursor:pointer}
+.chip.isc-chip-hoje{border-color:#ffd2a1; background:#fff4e6; color:#b85c00}
+nav.tabs button{position:relative}
+.isc-selo{position:absolute; top:3px; left:50%; margin-left:6px; background:#f57c00; color:#fff; font-size:10px; font-weight:700; border-radius:9px; min-width:17px; padding:1px 5px}
+.isc-selo.urg{background:var(--red)}
 .warn{color:#c0392b; font-size:13px; margin-top:6px}
 .ok-text{color:#4f8412; font-size:13px; margin-top:6px}
 .muted{color:var(--muted); font-size:12px}
@@ -202,6 +219,13 @@ a{color:var(--blue)}
         <input type="text" id="fPedido" placeholder="Ex.: 12345" inputmode="numeric">
         <label>Nome do cliente</label>
         <input type="text" id="fCliente" placeholder="Nome completo do cliente">
+        <label>Telefone do cliente (WhatsApp)</label>
+        <div class="row">
+          <div style="flex:0 0 84px"><input type="text" id="fDDD" placeholder="DDD" inputmode="numeric" maxlength="2" oninput="this.value=this.value.replace(/\D/g,'')"></div>
+          <div><input type="text" id="fTelefone" placeholder="Telefone — ex.: 991486478" inputmode="numeric" maxlength="9" oninput="this.value=this.value.replace(/\D/g,'')"></div>
+        </div>
+        <label>Data de emissão da NF</label>
+        <input type="date" id="fDataNF">
         <label>Moto vendida</label>
         <select id="fMoto"></select>
         <label>Valor total da moto (R$)</label>
@@ -382,6 +406,30 @@ a{color:var(--blue)}
       <h2>Exportar</h2>
       <button class="btn" onclick="exportarExcel()">📊 Exportar Excel (apuração)</button>
     </div>
+  </section>
+
+  <!-- ============ QUALIDADE / ISC ============ -->
+  <section id="tab-isc" class="hidden">
+    <div class="card">
+      <h2>⭐ Qualidade / ISC</h2>
+      <p class="muted">Toque no botão laranja para abrir o WhatsApp do cliente com a mensagem pronta. Depois de enviado, o botão fica verde. Botão cinza = ainda fora do prazo.</p>
+      <div id="iscResumo" style="margin:10px 0 2px"></div>
+      <div class="row">
+        <div id="iscVendWrap" class="hidden"><label>Vendedor</label>
+          <select id="iscVend" class="filtro" onchange="renderISC()"></select></div>
+        <div><label>Mostrar</label>
+          <select id="iscSit" class="filtro" onchange="renderISC()">
+            <option value="abertos">Em andamento</option>
+            <option value="agora">Para enviar agora</option>
+            <option value="atraso">Em atraso</option>
+            <option value="concluidos">Concluídos</option>
+            <option value="todos">Todos</option>
+          </select></div>
+      </div>
+      <label>Buscar cliente</label>
+      <input type="search" id="iscBusca" class="filtro" placeholder="Nome do cliente" oninput="renderISC()">
+    </div>
+    <div id="iscLista"></div>
   </section>
 
   <!-- ============ USUÁRIOS ============ -->
@@ -600,6 +648,239 @@ function lancVisiveis(){
   return isSup()?all:all.filter(l=>l.vendedor===SESSION.nome);
 }
 
+
+/* ================= QUALIDADE / ISC =================
+   Régua de contato pós-venda, contada a partir da emissão da NF:
+   1ª mensagem no 3º dia útil, 2ª no 7º dia útil e 3ª no 14º dia corrido.
+   Dia útil = segunda a sábado, fora feriados nacionais (e os extras do Admin).
+   A MESMA regra roda no banco (função isc_prazo) para os e-mails de alerta. */
+const ISC_ETAPAS=[
+  {n:1, rot:'3º dia útil', tipo:'util',    dias:3},
+  {n:2, rot:'7º dia útil', tipo:'util',    dias:7},
+  {n:3, rot:'14º dia',     tipo:'corrido', dias:14}
+];
+const ISC_MSG_PADRAO={
+  1:'Olá, [Nome]! Tudo bem?\nE aí, curtindo bastante a máquina?\nPassando para agradecer mais uma vez pela confiança e por escolher a gente! Espero que esteja aproveitando muito sua moto.\nQualquer dúvida ou necessidade que surgir, conte comigo. Será sempre um prazer ajudar!\nUm grande abraço e boas estradas!',
+  2:'Olá, [Nome]! Tudo bem?\nPassando para saber como está sendo a primeira semana com sua Royal.\nEstá tudo certo com a moto? Espero que esteja aproveitando bastante!\nSe precisar de qualquer orientação ou tiver alguma dúvida, pode me chamar. Estamos à disposição para ajudar no que for necessário!\nUm abraço!',
+  3:'Olá, [Nome]! Tudo bem?\nQuero reforçar que continuo à disposição para qualquer dúvida ou necessidade. Sua satisfação é muito importante para mim!\nNos próximos dias, você receberá uma pesquisa de satisfação por e-mail ou WhatsApp. Se puder dedicar alguns minutos para respondê-la, ficarei muito grato. Essa avaliação é muito importante para mim e impacta diretamente os resultados do meu trabalho. Notas 8 ou abaixo acabam me penalizando.\nEspero que sua experiência conosco esteja sendo excelente. Conte comigo sempre que precisar, será um prazer continuar acompanhando você nessa jornada!\nMuito obrigado pela confiança!'
+};
+let ISC_PEND=JSON.parse(localStorage.getItem('mv2_isc_pend')||'[]');
+function iscSalvarPend(){ localStorage.setItem('mv2_isc_pend',JSON.stringify(ISC_PEND)); }
+function iscDesde(){ return (cfg()&&cfg().iscDesde)||'2026-11-01'; }
+function iscFeriadosExtras(){ return (cfg()&&cfg().iscFeriados)||[]; }
+function iscMsg(n){ const m=(cfg()&&cfg().iscMsgs)||{}; return m[n]||ISC_MSG_PADRAO[n]; }
+function iscISO(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function iscData(iso){ const p=String(iso).split('-'); return new Date(+p[0],+p[1]-1,+p[2],12); }
+function iscHoje(){ return iscISO(new Date()); }
+function iscPascoa(ano){
+  const a=ano%19,b=Math.floor(ano/100),c=ano%100,d=Math.floor(b/4),e=b%4,f=Math.floor((b+8)/25),
+        g=Math.floor((b-f+1)/3),h=(19*a+b-d-g+15)%30,i=Math.floor(c/4),k=c%4,
+        l=(32+2*e+2*i-h-k)%7,m=Math.floor((a+11*h+22*l)/451),
+        mes=Math.floor((h+l-7*m+114)/31),dia=((h+l-7*m+114)%31)+1;
+  return new Date(ano,mes-1,dia,12);
+}
+function iscEhFeriado(d){
+  const iso=iscISO(d), md=iso.slice(5);
+  if(['01-01','04-21','05-01','09-07','10-12','11-02','11-15','11-20','12-25'].indexOf(md)>=0) return true;
+  const sexta=iscPascoa(d.getFullYear()); sexta.setDate(sexta.getDate()-2);   /* Sexta-feira Santa */
+  if(iscISO(sexta)===iso) return true;
+  return iscFeriadosExtras().indexOf(iso)>=0;
+}
+function iscEhUtil(d){ return d.getDay()!==0 && !iscEhFeriado(d); }
+function iscPrazo(dataNF,etapa){
+  const e=ISC_ETAPAS[etapa-1], d=iscData(dataNF);
+  if(e.tipo==='corrido'){ d.setDate(d.getDate()+e.dias); return iscISO(d); }
+  let n=0;
+  while(n<e.dias){ d.setDate(d.getDate()+1); if(iscEhUtil(d)) n++; }
+  return iscISO(d);
+}
+function iscEnvios(){
+  let arr=(CACHE.isc?CACHE.isc.data:[]).slice();
+  ISC_PEND.forEach(p=>{
+    arr=arr.filter(x=>!(x.lancamento_id===p.lancamento_id && x.etapa===p.etapa));
+    if(p.op==='ins') arr.push(p);
+  });
+  return arr;
+}
+function iscEnvio(id,n){ return iscEnvios().find(x=>x.lancamento_id===id && x.etapa===n); }
+function iscParticipa(l){
+  return l.tipo==='venda' && l.status!=='rejeitado' && l.dataNF && l.telefone && l.dataNF>=iscDesde();
+}
+function iscVendas(){ return lancVisiveis().filter(iscParticipa); }
+/* situação de cada etapa: 'feito' | 'espera' | 'hoje' | 'atraso' */
+function iscSituacao(l,n){
+  if(iscEnvio(l.id,n)) return 'feito';
+  const p=iscPrazo(l.dataNF,n), h=iscHoje();
+  return p>h?'espera':(p===h?'hoje':'atraso');
+}
+function iscPrimeiroNome(nome){
+  const p=String(nome||'').trim().split(/\s+/)[0]||'';
+  return p?p.charAt(0).toLocaleUpperCase('pt-BR')+p.slice(1).toLocaleLowerCase('pt-BR'):'';
+}
+function iscTexto(l,n){ return iscMsg(n).split('[Nome]').join(iscPrimeiroNome(l.cliente)); }
+function iscLinkWhats(l,n){
+  return 'https://wa.me/55'+String(l.telefone).replace(/\D/g,'')+'?text='+encodeURIComponent(iscTexto(l,n));
+}
+function iscTelFmt(t){
+  t=String(t||'').replace(/\D/g,'');
+  if(t.length<10) return t;
+  const n=t.slice(2);
+  return '('+t.slice(0,2)+') '+n.slice(0,n.length-4)+'-'+n.slice(-4);
+}
+function iscDM(iso){ return iso.slice(8,10)+'/'+iso.slice(5,7); }
+function iscEnviar(id,n){
+  const l=lancAll().find(x=>x.id===id);
+  if(!l||!iscParticipa(l)) return toast('Venda não encontrada', true);
+  if(!isSup() && l.vendedor!==SESSION.nome) return toast('Esta venda é de outro vendedor', true);
+  const s=iscSituacao(l,n);
+  if(s==='espera') return toast('Ainda fora do prazo — liberada em '+iscDM(iscPrazo(l.dataNF,n)), true);
+  window.open(iscLinkWhats(l,n),'_blank');
+  if(s==='feito') return;                         /* já registrada: só reabre a conversa */
+  ISC_PEND.push({op:'ins',lancamento_id:id,etapa:n,enviado_em:new Date().toISOString(),enviado_por:SESSION.nome});
+  iscSalvarPend();
+  renderISC(); iscSelo();
+  syncAll();
+}
+function iscDesfazer(id,n){
+  if(!isSup()) return;
+  const l=lancAll().find(x=>x.id===id);
+  if(!confirm('Desmarcar a '+n+'ª mensagem de '+((l&&l.cliente)||'cliente')+'?\n\nO botão volta a ficar laranja para novo envio.')) return;
+  ISC_PEND=ISC_PEND.filter(p=>!(p.lancamento_id===id&&p.etapa===n));
+  ISC_PEND.push({op:'del',lancamento_id:id,etapa:n});
+  iscSalvarPend();
+  renderISC(); iscSelo();
+  syncAll();
+}
+async function iscFlush(){
+  while(ISC_PEND.length){
+    const p=ISC_PEND[0];
+    let r;
+    if(p.op==='del') r=await sb.from('isc_envios').delete().eq('lancamento_id',p.lancamento_id).eq('etapa',p.etapa);
+    else r=await sb.from('isc_envios').upsert({lancamento_id:p.lancamento_id,etapa:p.etapa,enviado_em:p.enviado_em,enviado_por:p.enviado_por},{onConflict:'lancamento_id,etapa',ignoreDuplicates:true});
+    if(r.error) throw r.error;
+    /* já reflete no cache local, sem depender da próxima leitura do banco */
+    CACHE.isc=CACHE.isc||{data:[]};
+    CACHE.isc.data=CACHE.isc.data.filter(x=>!(x.lancamento_id===p.lancamento_id&&x.etapa===p.etapa));
+    if(p.op!=='del') CACHE.isc.data.push({lancamento_id:p.lancamento_id,etapa:p.etapa,enviado_em:p.enviado_em,enviado_por:p.enviado_por});
+    ISC_PEND.shift(); iscSalvarPend(); saveLocal();
+  }
+}
+/* quantas mensagens o usuário tem para enviar agora (no prazo + atrasadas) */
+function iscAFazer(){
+  let hoje=0, atraso=0;
+  iscVendas().forEach(l=>ISC_ETAPAS.forEach(e=>{
+    const s=iscSituacao(l,e.n);
+    if(s==='hoje') hoje++; else if(s==='atraso') atraso++;
+  }));
+  return {hoje,atraso,total:hoje+atraso};
+}
+function iscSelo(){
+  const b=document.querySelector('#navTabs button[data-tab="isc"]');
+  if(!b||!SESSION) return;
+  let s=b.querySelector('.isc-selo');
+  const q=iscAFazer();
+  if(!q.total){ if(s) s.remove(); return; }
+  if(!s){ s=document.createElement('span'); s.className='isc-selo'; b.appendChild(s); }
+  s.textContent=q.total;
+  s.classList.toggle('urg',q.atraso>0);
+}
+function iscBotao(l,e){
+  const s=iscSituacao(l,e.n), p=iscPrazo(l.dataNF,e.n), env=iscEnvio(l.id,e.n);
+  if(s==='feito'){
+    const quando=env&&env.enviado_em?iscDM(iscISO(new Date(env.enviado_em))):'';
+    return `<div class="isc-col"><button class="isc-btn feito" onclick="iscEnviar('${l.id}',${e.n})" title="Enviada${env&&env.enviado_por?' por '+env.enviado_por:''} — toque para reabrir a conversa">✓ ${e.n}ª enviada<small>${quando}</small></button>${isSup()?`<a class="isc-desf" onclick="iscDesfazer('${l.id}',${e.n})">desmarcar</a>`:''}</div>`;
+  }
+  if(s==='espera')
+    return `<div class="isc-col"><button class="isc-btn espera" disabled title="Liberada em ${iscDM(p)}">🔒 ${e.n}ª mensagem<small>libera ${iscDM(p)}</small></button></div>`;
+  return `<div class="isc-col"><button class="isc-btn ${s}" onclick="iscEnviar('${l.id}',${e.n})">Enviar ${e.n}ª<small>${s==='atraso'?'⚠️ atrasada · '+iscDM(p):'hoje · '+e.rot}</small></button></div>`;
+}
+function renderISC(){
+  const area=$('iscLista'); if(!area) return;
+  const sup=isSup();
+  $('iscVendWrap').classList.toggle('hidden',!sup);
+  if(sup) preencherSelectVendedores('iscVend');
+  const fv=sup?valorDe('iscVend'):'', fs=valorDe('iscSit')||'abertos', termo=normaliza(valorDe('iscBusca')).trim();
+  let vendas=iscVendas().map(l=>{
+    const sit=ISC_ETAPAS.map(e=>iscSituacao(l,e.n));
+    const abertas=ISC_ETAPAS.filter(e=>sit[e.n-1]!=='feito');
+    return {l, sit, concluida:!abertas.length,
+            atraso:sit.indexOf('atraso')>=0, hoje:sit.indexOf('hoje')>=0,
+            prox:abertas.length?iscPrazo(l.dataNF,abertas[0].n):'9999'};
+  });
+  const q=iscAFazer();
+  if(fv) vendas=vendas.filter(v=>v.l.vendedor===fv);
+  if(termo) vendas=vendas.filter(v=>normaliza(v.l.cliente).indexOf(termo)>=0);
+  if(fs==='abertos') vendas=vendas.filter(v=>!v.concluida);
+  if(fs==='agora') vendas=vendas.filter(v=>v.atraso||v.hoje);
+  if(fs==='atraso') vendas=vendas.filter(v=>v.atraso);
+  if(fs==='concluidos') vendas=vendas.filter(v=>v.concluida);
+  vendas.sort((a,b)=>(b.atraso-a.atraso)||(b.hoje-a.hoje)||a.prox.localeCompare(b.prox)||String(a.l.cliente).localeCompare(String(b.l.cliente),'pt-BR'));
+  $('iscResumo').innerHTML=
+    `<span class="chip ${q.hoje?'isc-chip-hoje':''}">🟠 ${q.hoje} para enviar hoje</span>`+
+    `<span class="chip ${q.atraso?'red':''}">⚠️ ${q.atraso} em atraso</span>`+
+    (ISC_PEND.length?`<span class="chip">⏳ ${ISC_PEND.length} aguardando conexão</span>`:'');
+  let html=vendas.map(v=>{
+    const l=v.l;
+    return `<div class="isc-item${v.atraso?' atraso':''}">
+      <div class="isc-nome">${l.cliente||'—'}</div>
+      <div class="muted">${sup?l.vendedor+' · ':''}NF ${dataBR(l.dataNF)} · ${iscTelFmt(l.telefone)}${l.moto?' · '+l.moto:''}</div>
+      <div class="isc-botoes">${ISC_ETAPAS.map(e=>iscBotao(l,e)).join('')}</div>
+    </div>`;
+  }).join('');
+  if(!html) html='<div class="card"><p class="muted">Nenhum cliente nesta visão.</p></div>';
+  /* vendas recentes sem telefone / data da NF: ficam fora da régua até completar */
+  const faltam=lancVisiveis().filter(l=>l.tipo==='venda' && l.status!=='rejeitado' && (!l.dataNF||!l.telefone) && l.data>=iscDesde());
+  if(faltam.length){
+    html+=`<div class="card"><h2>📝 Vendas sem telefone / data da NF (${faltam.length})</h2>
+      <p class="muted">Ficam fora dos contatos até o cadastro ser completado.</p>`+
+      faltam.map(l=>`<div class="admin-row"><span style="flex:1">${l.cliente||'—'} <span class="muted">· ${l.vendedor} · ${dataBR(l.data)}</span></span>${podeEditar(l)?`<button class="btn sec sm" onclick="editarLanc('${l.id}')">✏️ Completar</button>`:'<span class="muted">peça ao supervisor</span>'}</div>`).join('')+
+      `</div>`;
+  }
+  area.innerHTML=html;
+}
+function admIscSet(campo,v){ cfg()[campo]=v; saveConfig(); renderFormBasics(); }
+function admIscMsg(n,v){
+  const c=cfg(); c.iscMsgs=c.iscMsgs||{};
+  v=String(v||'').trim();
+  if(!v||v===ISC_MSG_PADRAO[n]) delete c.iscMsgs[n]; else c.iscMsgs[n]=v;
+  saveConfig();
+}
+function admIscAddFeriado(){
+  const v=$('novoIscFeriado').value; if(!v) return;
+  const c=cfg(); c.iscFeriados=c.iscFeriados||[];
+  if(c.iscFeriados.indexOf(v)<0){ c.iscFeriados.push(v); c.iscFeriados.sort(); }
+  saveConfig(); admIscRender();
+}
+function admIscRmFeriado(i){ cfg().iscFeriados.splice(i,1); saveConfig(); admIscRender(); }
+function admIscRender(){
+  const el=$('admIscFeriados'); if(!el) return;
+  el.innerHTML=iscFeriadosExtras().map((d,i)=>`<div class="admin-row"><span style="flex:1">${dataBR(d)}</span><button class="mini" onclick="admIscRmFeriado(${i})">🗑️</button></div>`).join('')||'<p class="muted">Nenhum feriado extra. Os nacionais já são considerados.</p>';
+}
+async function admIscTeste(){
+  try{
+    const r=await sb.rpc('isc_teste_email');
+    toast(r.error?('Não foi possível: '+r.error.message):r.data, !!r.error || !/^Teste enviado/.test(r.data||''));
+  }catch(e){ toast('Sem conexão', true); }
+}
+function admIscCard(){
+  const c=cfg()||{};
+  const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  return `<div class="card"><h2>⭐ Qualidade / ISC</h2>
+    <p class="muted">Contatos pós-venda contados da emissão da NF: 3º e 7º dia útil (segunda a sábado, sem feriados) e 14º dia corrido.</p>
+    <label>Considerar vendas com NF emitida a partir de</label>
+    <input type="date" value="${iscDesde()}" onchange="admIscSet('iscDesde',this.value)">
+    <label>E-mail remetente dos alertas (o mesmo validado no Brevo)</label>
+    <input type="email" value="${esc(c.iscRemetente||'')}" placeholder="ex.: voce@bravick.com.br" onchange="admIscSet('iscRemetente',this.value.trim())">
+    <button class="btn sec sm" style="margin-top:10px" onclick="admIscTeste()">✉️ Enviar e-mail de teste para mim</button>
+    <p class="muted" style="margin-top:6px">Os alertas saem todos os dias às 08h para o vendedor da venda, supervisores e administradores. Atrasos geram e-mail de urgência diário até o envio.</p>
+    <h3>Feriados extras (municipais / pontos facultativos)</h3>
+    <div id="admIscFeriados"></div>
+    <div class="admin-row"><input type="date" id="novoIscFeriado"><button class="btn sm" onclick="admIscAddFeriado()">＋</button></div>
+    <h3>Mensagens — use [Nome] onde entra o primeiro nome do cliente</h3>
+    ${ISC_ETAPAS.map(e=>`<label>${e.n}ª mensagem (${e.rot} após a NF)</label><textarea rows="6" onchange="admIscMsg(${e.n},this.value)">${esc(iscMsg(e.n))}</textarea>`).join('')}
+  </div>`;
+}
+
 /* ================= BANCO (SUPABASE) ================= */
 function rowToLanc(r){
   return Object.assign({
@@ -658,7 +939,7 @@ function protegerRepintura(id){
   });
 }
 function protegerTelas(){
-  ['listaPendentes','listaRejeitados','listaLanc','biConteudo','apuResultado','usuariosArea','adminArea']
+  ['listaPendentes','listaRejeitados','listaLanc','biConteudo','apuResultado','usuariosArea','adminArea','iscLista','iscResumo']
     .forEach(protegerRepintura);
 }
 function marcarEdicao(){ editando=true; editandoDesde=Date.now(); }
@@ -757,6 +1038,15 @@ async function syncAll(manual){
   try{ await flushOutbox(); ultimoErroEnvio=null; }
   catch(e){ falhou=true; ultimoErroEnvio=(e&&(e.message||e.details))||'erro ao enviar'; }
 
+  /* Qualidade / ISC: envia as marcações pendentes e lê as já registradas */
+  try{ await iscFlush(); }catch(e){ falhou=true; }
+  try{
+    const corte=new Date(Date.now()-120*86400000).toISOString();
+    const i=await sb.from('isc_envios').select('lancamento_id,etapa,enviado_em,enviado_por').gte('enviado_em',corte);
+    if(i.error) throw i.error;
+    CACHE.isc={data:i.data||[]};
+  }catch(e){ falhou=true; }
+
   try{
     const p=await sb.from('perfis').select('id,nome,email,role,ativo');
     if(p.error) throw p.error;
@@ -822,6 +1112,7 @@ function ligarTempoReal(){
     .on('postgres_changes',{event:'*',schema:'public',table:'lancamentos'},syncEmBreve)
     .on('postgres_changes',{event:'*',schema:'public',table:'config'},syncEmBreve)
     .on('postgres_changes',{event:'*',schema:'public',table:'perfis'},syncEmBreve)
+    .on('postgres_changes',{event:'*',schema:'public',table:'isc_envios'},syncEmBreve)
     .subscribe(function(status){
       rtLigado=(status==='SUBSCRIBED');
       const d=$('syncDot');
@@ -892,6 +1183,7 @@ const TABS=[
   {id:'lancar',ic:'➕',label:'Lançar',roles:['vendedor','supervisor','admin']},
   {id:'lista',ic:'📋',label:'Lançamentos',roles:['vendedor','supervisor','admin']},
   {id:'validar',ic:'✅',label:'Validar',roles:['supervisor','admin']},
+  {id:'isc',ic:'⭐',label:'Qualidade',roles:['vendedor','supervisor','admin']},
   {id:'apuracao',ic:'💰',label:'Apuração',roles:['vendedor','supervisor','admin']},
   {id:'usuarios',ic:'👥',label:'Usuários',roles:['admin']},
   {id:'admin',ic:'⚙️',label:'Admin',roles:['admin']}
@@ -921,6 +1213,8 @@ function renderTabAtual(){
   if(tabAtiva==='bi') renderBI();
   if(tabAtiva==='lista') renderLista();
   if(tabAtiva==='validar') renderValidar();
+  if(tabAtiva==='isc') renderISC();
+  iscSelo();
   if(tabAtiva==='apuracao') renderApuracao();
   if(tabAtiva==='usuarios') renderUsuarios();
   if(tabAtiva==='admin') renderAdmin();
@@ -1440,6 +1734,11 @@ async function salvarLancamento(){
     if(!cli) return toast('Informe o nome do cliente', true);
     if((cfg()||{}).pedidoObrigatorio && !$('fPedido').value.trim())
       return toast('Informe o nº do pedido', true);
+    const ddd=$('fDDD').value.replace(/\D/g,''), fone=$('fTelefone').value.replace(/\D/g,'');
+    if(ddd.length!==2 || Number(ddd)<11) return toast('Informe o DDD do cliente (2 dígitos)', true);
+    if(fone.length<8 || fone.length>9) return toast('Informe o telefone do cliente (8 ou 9 dígitos, sem o DDD)', true);
+    const dataNF=$('fDataNF').value;
+    if(!dataNF) return toast('Informe a data de emissão da NF', true);
     const vm=num('fValorMoto');
     if(vm<=0) return toast('Informe o valor da moto', true);
     if(!pagamentos.length) return toast('Adicione ao menos um pagamento', true);
@@ -1456,6 +1755,7 @@ async function salvarLancamento(){
       }
     }
     l.cliente=cli; l.pedido=ped; l.moto=$('fMoto').value; l.valorMoto=vm;
+    l.telefone=ddd+fone; l.dataNF=dataNF;
     l.pagamentos=JSON.parse(JSON.stringify(pagamentos));
     l.valorAcess=num('fAcessVenda');
     const docNovo=docModeloNovo(data.slice(0,7));
@@ -1520,7 +1820,7 @@ function limparForm(){
   editId=null;
   $('btnCancelEdit').classList.add('hidden');
   $('btnSalvar').textContent='💾 Salvar Lançamento';
-  ['fValorMoto','fAcessVenda','fDocValor','fDocMotivo','fAcessDesc','fAcessValor','fSnMoto','fCliente','fClienteAcess','fPedido','fPremioDesc','fPremioValor','fDocTabelaValor','fDocNegociado','fDocCusto','fDocDescCalc','fDocCidade']
+  ['fValorMoto','fAcessVenda','fDocValor','fDocMotivo','fAcessDesc','fAcessValor','fSnMoto','fCliente','fClienteAcess','fPedido','fPremioDesc','fPremioValor','fDocTabelaValor','fDocNegociado','fDocCusto','fDocDescCalc','fDocCidade','fDDD','fTelefone','fDataNF']
     .forEach(id=>{ const el=$(id); if(el) el.value=''; });
   if($('fDocAutoriza')) $('fDocAutoriza').value='';
   if($('docResumo')) $('docResumo').innerHTML='';
@@ -1563,6 +1863,7 @@ function editarLanc(id){
   }
   if(l.tipo==='venda'){
     $('fCliente').value=l.cliente||''; $('fPedido').value=l.pedido||'';
+    { const t=String(l.telefone||'').replace(/\D/g,''); $('fDDD').value=t.slice(0,2); $('fTelefone').value=t.slice(2); $('fDataNF').value=l.dataNF||''; }
     if(l.moto && !Array.from($('fMoto').options).some(o=>o.value===l.moto)){
       const op=document.createElement('option'); op.value=l.moto; op.textContent=l.moto+' (fora da lista atual)';
       $('fMoto').appendChild(op);
@@ -1740,6 +2041,8 @@ function detalheHtml(l,acoes){
       <tr><th>Item</th><th>Valor</th></tr>
       <tr><td>🧾 Nº do pedido</td><td><b>${l.pedido||'—'}</b></td></tr>
       <tr><td>👤 Cliente</td><td><b>${l.cliente||'—'}</b></td></tr>
+      <tr><td>📱 Telefone</td><td><b>${l.telefone?iscTelFmt(l.telefone):'—'}</b></td></tr>
+      <tr><td>📄 Emissão da NF</td><td><b>${l.dataNF?dataBR(l.dataNF):'—'}</b></td></tr>
       <tr><td>🏍️ ${l.moto}${l.versao?' · '+l.versao:''}</td><td><b>${fmt(l.valorMoto)}</b></td></tr>
       <tr><td class="muted" style="padding-left:18px">Comissão moto (${c.pctMoto}%)</td><td class="muted">${fmt(comMoto)}</td></tr>
       ${pagRows}
@@ -2511,6 +2814,7 @@ function renderAdmin(){
     <h3>Cilindrada dos modelos</h3>
     <p class="muted">Lida automaticamente do nome (350/450/650). Só aparecem aqui os modelos que o sistema não conseguiu identificar sozinho.</p>
     <div id="admCC"></div></div>
+  ${admIscCard()}
   <div class="card"><h2>💳 Excedente — Juros de Cartão</h2>
     <p class="muted">Consulta exclusiva do administrador. Estes valores não entram no valor da moto nem na comissão.</p>
     <label>Mês de referência</label>
@@ -2519,6 +2823,7 @@ function renderAdmin(){
   <div class="card"><h2>🗑️ Zona de perigo</h2>
     <button class="btn danger" onclick="admLimparMes()">Apagar lançamentos de ${nomeMes(mesAtual)}</button></div>`;
   admRenderListas();
+  admIscRender();
   renderJuros();
 }
 /* Consulta exclusiva do admin: excedente de juros de cartão */
