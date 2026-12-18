@@ -21,6 +21,10 @@ drop policy if exists lojas_select on public.lojas;
 create policy lojas_select on public.lojas for select to authenticated using (true);
 
 -- 2) Configuração de Presidente Prudente = cópia exata da de Rio Preto
+--    (a trava antiga só permitia a linha id = 1; agora vale uma linha por loja)
+alter table public.config drop constraint if exists config_linha_unica;
+alter table public.config drop constraint if exists config_linha_por_loja;
+alter table public.config add constraint config_linha_por_loja check (id between 1 and 50);
 insert into public.config(id, dados)
   select 2, dados from public.config where id = 1
 on conflict (id) do nothing;
