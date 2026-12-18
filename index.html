@@ -512,8 +512,32 @@ function pintarLoja(){
     el.textContent='🏪 '+lojaNome();
   }
 }
-function cfg(){ return CACHE.config?CACHE.config.data:null; }
-function usuarios(){ return CACHE.usuarios?CACHE.usuarios.data:[]; }
+/* ================= FECHAMENTO DO MÊS =================
+   Mês fechado = foto gravada no banco (tabela fechamentos) com os parâmetros,
+   a equipe e o resultado da apuração daquele momento. Nas telas de resultado
+   o app usa a foto; o banco recusa mexer nos lançamentos do mês. */
+const TELAS_VIVAS=['admin','lancar','usuarios','isc'];   /* sempre usam os dados atuais */
+function fechamentoDe(mes){
+  const f=CACHE.fechamentos&&CACHE.fechamentos.data;
+  return (f&&f.find(x=>x.mes===mes))||null;
+}
+function mesFechado(mes){ return !!fechamentoDe(mes); }
+function usaFoto(){ return mesFechado(mesAtual) && TELAS_VIVAS.indexOf(tabAtiva)<0; }
+function cfgLive(){ return CACHE.config?CACHE.config.data:null; }
+function usuariosLive(){ return CACHE.usuarios?CACHE.usuarios.data:[]; }
+function cfg(){
+  if(usaFoto()){ const f=fechamentoDe(mesAtual); if(f&&f.cfg) return f.cfg; }
+  return cfgLive();
+}
+function usuarios(){
+  if(usaFoto()){ const f=fechamentoDe(mesAtual); if(f&&f.usuarios) return f.usuarios; }
+  return usuariosLive();
+}
+function avisoFechado(mes){
+  const f=fechamentoDe(mes||mesAtual); if(!f) return '';
+  return '🔒 '+nomeMes(f.mes)+' está fechado (em '+new Date(f.fechado_em).toLocaleDateString('pt-BR')+
+         (f.fechado_por?' por '+f.fechado_por:'')+'). Os valores não mudam mais.';
+}
 /* gestores (supervisor/admin) marcados para também vender */
 function tambemVendem(){ return (cfg()&&cfg().tambemVendem)||[]; }
 /* ============ DOCUMENTAÇÃO DETALHADA (modelo novo) ============
@@ -667,7 +691,7 @@ function liberarDup(id){
   if(!isAdmin()) return toast('Só o administrador pode liberar', true);
   const l=lancAll().find(x=>x.id===id); if(!l) return;
   if(!confirm('Confirmar que este lançamento NÃO é duplicado e liberar a validação?')) return;
-  queue({file:'lancamentos',op:'upsert',record:{...l,dupOk:true,updatedAt:Date.now()}});
+  if(queue({file:'lancamentos',op:'upsert',record:{...l,dupOk:true,updatedAt:Date.now()}})===false) return;
   toast('Liberado para validação');
   renderValidar();
 }
@@ -1131,6 +1155,13 @@ async function syncAll(manual){
     CACHE.lancamentos={data:(l.data||[]).map(rowToLanc), meses:meses};
   }catch(e){ falhou=true; }
 
+  try{
+    const f=await sb.from('fechamentos').select('loja,mes,cfg,usuarios,resultado,fechado_em,fechado_por')
+      .eq('loja',loja).in('mes',mesesParaCarregar());
+    if(f.error) throw f.error;
+    CACHE.fechamentos={data:f.data||[]};
+  }catch(e){ falhou=true; }
+
   saveLocal();
   atualizarAvisoFila();
   setDot(falhou?(navigator.onLine?'pend':'off'):(OUTBOX.length?'pend':'on'));
@@ -1150,6 +1181,12 @@ async function syncAll(manual){
   syncing=false;
 }
 function queue(op){
+  if(op.file==='lancamentos'){
+    const id=op.record?op.record.id:op.id;
+    const ant=lancAll().find(x=>x.id===id);
+    const m=[op.record&&op.record.mes, ant&&ant.mes].find(x=>x&&mesFechado(x));
+    if(m){ toast(avisoFechado(m), true); return false; }
+  }
   if(op.file==='config' && op.cfgId==null) op.cfgId=cfgId();
   OUTBOX.push(op); saveLocal(); setDot('pend');
   atualizarAvisoFila();
@@ -1174,6 +1211,7 @@ function ligarTempoReal(){
     .on('postgres_changes',{event:'*',schema:'public',table:'perfis'},syncEmBreve)
     .on('postgres_changes',{event:'*',schema:'public',table:'isc_envios'},syncEmBreve)
     .on('postgres_changes',{event:'*',schema:'public',table:'lojas'},syncEmBreve)
+    .on('postgres_changes',{event:'*',schema:'public',table:'fechamentos'},syncEmBreve)
     .subscribe(function(status){
       rtLigado=(status==='SUBSCRIBED');
       const d=$('syncDot');
@@ -1271,6 +1309,7 @@ function showTab(t){
   tabAtiva=t;
   TABS.forEach(x=>{ const el=$('tab-'+x.id); if(el) el.classList.toggle('hidden',x.id!==t); });
   document.querySelectorAll('#navTabs button').forEach(b=>b.classList.toggle('active',b.dataset.tab===t));
+  if(t==='lancar') renderFormBasics();
   renderTabAtual();
 }
 function renderTabAtual(){
@@ -1607,7 +1646,8 @@ function abrirMetas(){
 }
 function salvarMetas(){
   limparEdicao();
-  const c=cfg();
+  if(mesFechado(mesAtual)) return toast(avisoFechado(), true);
+  const c=cfgLive();
   c.metas[mesAtual]=c.metas[mesAtual]||{};
   vendedores().forEach(v=>{
     c.metas[mesAtual][v]={
@@ -1791,6 +1831,8 @@ async function salvarLancamento(){
   const vend=isSup()?$('lancVendSel').value:SESSION.nome;
   if(!vend) return toast('Sem vendedor', true);
   const antigo=editId?lancAll().find(x=>x.id===editId):null;
+  if(mesFechado(data.slice(0,7))) return toast(avisoFechado(data.slice(0,7)), true);
+  if(antigo&&mesFechado(antigo.mes)) return toast(avisoFechado(antigo.mes), true);
   let l={id:editId||uid(), tipo:tipoLanc, vendedor:vend, data, mes:data.slice(0,7),
          status:'pendente', criadoPor:(antigo&&antigo.criadoPor)||SESSION.nome, updatedAt:Date.now(),
          loja:(antigo&&antigo.loja)||lojaAtiva()};
@@ -1962,7 +2004,7 @@ function excluirLanc(id){
     +resumoLanc(l)+'\nVendedor: '+l.vendedor+'\nSituação: '+l.status
     +'\n\nEsta ação não pode ser desfeita.';
   if(!confirm(aviso)) return;
-  queue({file:'lancamentos',op:'delete',id});
+  if(queue({file:'lancamentos',op:'delete',id})===false) return;
   toast('Excluído');
   renderTabAtual();
 }
@@ -2208,7 +2250,7 @@ function validarLanc(id,ok){
     if(!motivo.trim()) return toast('Informe o motivo', true);
     novo.status='rejeitado'; novo.motivoRejeicao=motivo.trim(); novo.validadoPor=SESSION.nome;
   }
-  queue({file:'lancamentos',op:'upsert',record:novo});
+  if(queue({file:'lancamentos',op:'upsert',record:novo})===false) return;
   toast(ok?'Validado!':'Rejeitado');
   renderValidar();
 }
@@ -2217,7 +2259,8 @@ function validarLanc(id,ok){
 function getDsrMes(){ return (cfg()?.dsrMeses||{})[mesAtual]||{domFer:5,uteis:25}; }
 function salvarDsrMes(){
   if(!isSup()) return;
-  const c=cfg();
+  if(mesFechado(mesAtual)){ toast(avisoFechado(), true); return renderApuracao(); }
+  const c=cfgLive();
   c.dsrMeses=c.dsrMeses||{};
   c.dsrMeses[mesAtual]={domFer:num('dsrDomFer'),uteis:num('dsrUteis')};
   queue({file:'config',op:'full',data:c});
@@ -2225,7 +2268,8 @@ function salvarDsrMes(){
 }
 function salvarIlaMes(){
   if(!isSup()) return;
-  const c=cfg();
+  if(mesFechado(mesAtual)){ toast(avisoFechado(), true); return renderApuracao(); }
+  const c=cfgLive();
   c.ilaMeses=c.ilaMeses||{};
   c.ilaMeses[mesAtual]=num('ilaMes');
   queue({file:'config',op:'full',data:c});
@@ -2244,7 +2288,23 @@ function premioFaixa(faixas,qtd){
   let p=0; (faixas||[]).slice().sort((a,b)=>a.min-b.min).forEach(f=>{ if(qtd>=f.min) p=f.premio; });
   return p;
 }
+/* mês fechado: devolve o resultado gravado no fechamento, sem recalcular */
 function calcularApuracao(mes){
+  const f=fechamentoDe(mes);
+  if(f&&f.resultado&&f.resultado.apuracao){
+    const r=JSON.parse(JSON.stringify(f.resultado.apuracao));
+    if(isSup()) return r;
+    const o={}; if(r[SESSION.nome]) o[SESSION.nome]=r[SESSION.nome];
+    return o;
+  }
+  return calcularApuracaoViva(mes);
+}
+function apuracaoDiversas(mes){
+  const f=fechamentoDe(mes);
+  if(f&&f.resultado&&f.resultado.diversas) return JSON.parse(JSON.stringify(f.resultado.diversas));
+  return apuracaoDiversasViva(mes);
+}
+function calcularApuracaoViva(mes){
   const c=cfg()||{};
   const dsr=(c.dsrMeses||{})[mes]||{domFer:5,uteis:25};
   const fator=dsr.uteis>0?dsr.domFer/dsr.uteis:0;
@@ -2312,7 +2372,7 @@ function calcularApuracao(mes){
   return res;
 }
 /* Apuração simplificada das Vendas Diversas: bonificação fixa por cilindrada */
-function apuracaoDiversas(mes){
+function apuracaoDiversasViva(mes){
   const res={};
   const novo=v=>res[v]||(res[v]={qt:{350:0,450:0,650:0},semCC:[],valorMotos:0,qtVendas:0,premioCamp:0,premioCampPago:0,total:0});
   lancAll().filter(l=>l.mes===mes&&l.status==='validado'&&l.tipo==='venda'&&ehDiverso(l)).forEach(l=>{
@@ -2501,7 +2561,7 @@ function renderApuracaoVendedor(){
   if(r.comSuperv>0) linhas+=`<div class="total-line"><span>👔 Comissionamento de supervisão</span><b>${fmt(r.comSuperv+r.dsrSuperv)}</b></div>`;
 
   const pend=lancAll().filter(l=>l.mes===mesAtual&&l.status==='pendente'&&l.vendedor===SESSION.nome).length;
-  $('apuResultado').innerHTML=`<div class="card">
+  $('apuResultado').innerHTML=(mesFechado(mesAtual)?`<div class="card" style="border-left:4px solid #2e7d32"><p>${avisoFechado()}</p></div>`:'')+`<div class="card">
     <h2>💰 Meu comissionamento — ${nomeMes(mesAtual)}</h2>
     ${linhas||'<p class="muted">Nenhuma venda validada neste mês.</p>'}
     <div class="total-line big"><span>Total ganho no mês</span><span>${fmt(r.total+(r.premioCampPago||0))}</span></div>
@@ -2521,7 +2581,7 @@ function renderApuracao(){
   $('ilaMes').value=ilaDoMes(mesAtual);
   $('infoImposto').textContent=impostoFin();
   $('infoComFin').textContent=pctComVendFin();
-  $('dsrDomFer').disabled=$('dsrUteis').disabled=$('ilaMes').disabled=!isSup();
+  $('dsrDomFer').disabled=$('dsrUteis').disabled=$('ilaMes').disabled=(!isSup()||mesFechado(mesAtual));
   $('exportCard').classList.toggle('hidden',!isSup());
   const res=calcularApuracao(mesAtual);
   const c=cfg()||{};
@@ -2568,7 +2628,65 @@ function renderApuracao(){
     <div class="total-line big"><span>TOTAL A PAGAR</span><span>${fmt(geral)}</span></div>`:''}
   </div>`:'';
   const fin=isSup()?htmlFinanciamentos(mesAtual):'';
-  $('apuResultado').innerHTML=cab+fin+(html||(dv.html||pr||fin?'':'<div class="card"><p class="muted">Sem lançamentos validados neste mês.</p></div>'))+dv.html+pr;
+  $('apuResultado').innerHTML=cardFechamento()+cab+fin+(html||(dv.html||pr||fin?'':'<div class="card"><p class="muted">Sem lançamentos validados neste mês.</p></div>'))+dv.html+pr;
+}
+/* ---------- FECHAMENTO: cartão, fechar e reabrir ---------- */
+function cardFechamento(){
+  if(!isSup()) return '';
+  const f=fechamentoDe(mesAtual);
+  if(f){
+    return `<div class="card" style="border-left:4px solid #2e7d32">
+      <h2>🔒 Mês fechado</h2>
+      <p>${avisoFechado()}</p>
+      <p class="muted">Parâmetros (ILA, DSR, percentuais, faixas, prêmios), equipe e resultado foram congelados. Lançamentos deste mês não podem mais ser incluídos, alterados ou excluídos.</p>
+      ${isAdmin()?`<button class="btn sec sm" onclick="reabrirMes()">🔓 Reabrir ${nomeMes(mesAtual)}</button>`:''}
+    </div>`;
+  }
+  const pend=lancAll().filter(l=>l.mes===mesAtual&&l.status==='pendente').length;
+  return `<div class="card" style="border-left:4px solid #f57c00">
+    <h2>🔓 Mês aberto</h2>
+    <p class="muted">Enquanto o mês estiver aberto, mudanças de ILA, DSR, percentuais ou da equipe alteram os valores. Ao fechar, a apuração de ${escH(lojaNome())} em ${nomeMes(mesAtual)} fica congelada.</p>
+    ${pend?`<p class="warn">⏳ ${pend} lançamento(s) pendente(s). Valide ou rejeite antes de fechar.</p>`:''}
+    <button class="btn" ${pend?'disabled':''} onclick="fecharMes()">🔒 Fechar ${nomeMes(mesAtual)}</button>
+  </div>`;
+}
+async function fecharMes(){
+  if(!isSup()) return;
+  const mes=mesAtual;
+  if(mesFechado(mes)) return toast('Este mês já está fechado');
+  if(!navigator.onLine) return toast('É preciso estar conectado para fechar o mês', true);
+  if(OUTBOX.length) await syncAll();
+  if(OUTBOX.length) return toast('Há alterações ainda não enviadas. Sincronize antes de fechar.', true);
+  const carregados=(CACHE.lancamentos&&CACHE.lancamentos.meses)||[];
+  if(carregados.indexOf(mes)<0) return toast('Aguarde carregar os lançamentos do mês', true);
+  const pend=lancAll().filter(l=>l.mes===mes&&l.status==='pendente').length;
+  if(pend) return toast(pend+' lançamento(s) pendente(s): valide ou rejeite antes de fechar', true);
+  const apu=calcularApuracaoViva(mes), div=apuracaoDiversasViva(mes);
+  const total=Object.values(apu).reduce((t,r)=>t+(r.total||0),0)+Object.values(div).reduce((t,r)=>t+(r.total||0),0);
+  if(!confirm('Fechar '+nomeMes(mes)+' de '+lojaNome()+'?\n\nTotal a pagar: '+fmt(total)+
+     '\n\nDepois de fechado:\n• ILA, DSR, percentuais e prêmios deste mês ficam congelados\n• nenhum lançamento do mês pode ser incluído, alterado ou excluído\n• só o administrador pode reabrir')) return;
+  const foto=JSON.parse(JSON.stringify(cfgLive()||{}));
+  const row={loja:lojaAtiva(), mes:mes, cfg:foto,
+    usuarios:JSON.parse(JSON.stringify(usuariosLive())),
+    resultado:{apuracao:apu, diversas:div, total:total, versao:1},
+    fechado_por:SESSION.nome};
+  const r=await sb.from('fechamentos').insert(row);
+  if(r.error) return toast('Não foi possível fechar: '+r.error.message, true);
+  toast(nomeMes(mes)+' fechado!');
+  await syncAll();
+  renderApuracao();
+}
+async function reabrirMes(){
+  if(!isAdmin()) return;
+  const mes=mesAtual;
+  if(!mesFechado(mes)) return;
+  if(!confirm('Reabrir '+nomeMes(mes)+' de '+lojaNome()+'?\n\nA foto do fechamento será descartada: os valores voltam a ser recalculados com os parâmetros ATUAIS e os lançamentos do mês voltam a poder ser alterados.')) return;
+  const r=await sb.from('fechamentos').delete().eq('loja',lojaAtiva()).eq('mes',mes);
+  if(r.error) return toast('Não foi possível reabrir: '+r.error.message, true);
+  CACHE.fechamentos={data:((CACHE.fechamentos&&CACHE.fechamentos.data)||[]).filter(x=>x.mes!==mes)};
+  toast(nomeMes(mes)+' reaberto');
+  await syncAll();
+  renderApuracao();
 }
 const XLS_MOEDA='R$ #,##0.00';
 function xlsWs(rows,opt){
@@ -2595,7 +2713,8 @@ function xlsWs(rows,opt){
 function dataBR(d){ return d?d.split('-').reverse().join('/'):''; }
 function cabecalho(titulo,cols){
   return [[titulo],['Loja: Royal Enfield '+lojaNome()+' · Competência: '+nomeMes(mesAtual)],
-          ['Emitido em '+new Date().toLocaleString('pt-BR')+' por '+(SESSION?SESSION.nome:'')],[]];
+          ['Emitido em '+new Date().toLocaleString('pt-BR')+' por '+(SESSION?SESSION.nome:'')
+           +(mesFechado(mesAtual)?' · MÊS FECHADO em '+new Date(fechamentoDe(mesAtual).fechado_em).toLocaleString('pt-BR'):' · mês ainda aberto (valores podem mudar)')],[]];
 }
 function exportarExcel(){
   const mes=mesAtual;
@@ -3059,7 +3178,7 @@ function admRenderListas(){
   }
   $('admFaixasEmpl').innerHTML=(c.faixasEmpl||[]).map((f,i)=>`<div class="admin-row"><span class="muted">≥</span><input class="narrow" type="number" value="${f.min}" onchange="admEditFaixa('faixasEmpl',${i},'min',this.value)"><span class="muted">docs →</span><input type="number" value="${f.premio}" onchange="admEditFaixa('faixasEmpl',${i},'premio',this.value)"><button class="mini" onclick="admRmStr('faixasEmpl',${i})">🗑️</button></div>`).join('');
 }
-function saveConfig(){ queue({file:'config',op:'full',data:cfg()}); }
+function saveConfig(){ queue({file:'config',op:'full',data:cfgLive()}); }
 function saveUsuarios(){ queue({file:'usuarios',op:'full',data:usuarios()}); }
 /* ================= GESTÃO DE USUÁRIOS ================= */
 function renderUsuarios(){
@@ -3258,6 +3377,7 @@ function admSetPedido(v){
 }
 function admSet(campo,v){ cfg()[campo]=parseFloat(v)||0; saveConfig(); renderFormBasics(); }
 function admLimparMes(){
+  if(mesFechado(mesAtual)) return toast(avisoFechado(), true);
   if(!confirm(`Apagar TODOS os lançamentos de ${nomeMes(mesAtual)}?`)) return;
   lancAll().filter(l=>l.mes===mesAtual).forEach(l=>queue({file:'lancamentos',op:'delete',id:l.id}));
   toast('Lançamentos do mês apagados');
