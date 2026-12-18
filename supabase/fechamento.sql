@@ -3,7 +3,7 @@
 -- Ao fechar um mês, o app grava aqui a "foto" dos parâmetros (config),
 -- da equipe e do resultado da apuração. A partir daí o banco recusa
 -- qualquer inclusão, alteração ou exclusão de lançamentos daquele mês.
--- Supervisor e admin fecham; só o admin reabre.
+-- Só o admin fecha e reabre.
 -- =====================================================================
 
 create table if not exists public.fechamentos(
@@ -24,7 +24,7 @@ drop policy if exists fech_delete on public.fechamentos;
 create policy fech_select on public.fechamentos for select to authenticated
   using (public.sou_admin() or loja = public.minha_loja());
 create policy fech_insert on public.fechamentos for insert to authenticated
-  with check (public.sou_admin() or (public.sou_gestor() and loja = public.minha_loja()));
+  with check (public.sou_admin());
 create policy fech_delete on public.fechamentos for delete to authenticated
   using (public.sou_admin());
 -- sem política de UPDATE: uma foto gravada não pode ser editada, só apagada pelo admin (reabrir)

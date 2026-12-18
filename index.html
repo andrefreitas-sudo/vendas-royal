@@ -2631,6 +2631,8 @@ function renderApuracao(){
   $('apuResultado').innerHTML=cardFechamento()+cab+fin+(html||(dv.html||pr||fin?'':'<div class="card"><p class="muted">Sem lançamentos validados neste mês.</p></div>'))+dv.html+pr;
 }
 /* ---------- FECHAMENTO: cartão, fechar e reabrir ---------- */
+const ILA_NOVO_MES=28;   /* ILA com que o mês seguinte abre ao fechar um mês */
+function proximoMes(mes){ const [y,m]=mes.split('-').map(Number); return new Date(y,m,15).toISOString().slice(0,7); }
 function cardFechamento(){
   if(!isSup()) return '';
   const f=fechamentoDe(mesAtual);
@@ -2647,11 +2649,13 @@ function cardFechamento(){
     <h2>🔓 Mês aberto</h2>
     <p class="muted">Enquanto o mês estiver aberto, mudanças de ILA, DSR, percentuais ou da equipe alteram os valores. Ao fechar, a apuração de ${escH(lojaNome())} em ${nomeMes(mesAtual)} fica congelada.</p>
     ${pend?`<p class="warn">⏳ ${pend} lançamento(s) pendente(s). Valide ou rejeite antes de fechar.</p>`:''}
-    <button class="btn" ${pend?'disabled':''} onclick="fecharMes()">🔒 Fechar ${nomeMes(mesAtual)}</button>
+    ${isAdmin()?`<button class="btn" ${pend?'disabled':''} onclick="fecharMes()">🔒 Fechar ${nomeMes(mesAtual)}</button>
+    <p class="muted" style="margin-top:6px">Ao fechar, ${nomeMes(proximoMes(mesAtual))} abre com ILA de ${String(ILA_NOVO_MES).replace('.',',')}%.</p>`
+    :`<p class="muted">O fechamento do mês é feito pelo administrador.</p>`}
   </div>`;
 }
 async function fecharMes(){
-  if(!isSup()) return;
+  if(!isAdmin()) return toast('Somente o administrador fecha o mês', true);
   const mes=mesAtual;
   if(mesFechado(mes)) return toast('Este mês já está fechado');
   if(!navigator.onLine) return toast('É preciso estar conectado para fechar o mês', true);
@@ -2665,16 +2669,42 @@ async function fecharMes(){
   const total=Object.values(apu).reduce((t,r)=>t+(r.total||0),0)+Object.values(div).reduce((t,r)=>t+(r.total||0),0);
   if(!confirm('Fechar '+nomeMes(mes)+' de '+lojaNome()+'?\n\nTotal a pagar: '+fmt(total)+
      '\n\nDepois de fechado:\n• ILA, DSR, percentuais e prêmios deste mês ficam congelados\n• nenhum lançamento do mês pode ser incluído, alterado ou excluído\n• só o administrador pode reabrir')) return;
+  const r=await fecharMesExec(mes,{apu,div,total,ilaProximo:true});
+  if(r) return toast('Não foi possível fechar: '+r, true);
+  toast(nomeMes(mes)+' fechado! '+nomeMes(proximoMes(mes))+' com ILA de '+String(ILA_NOVO_MES).replace('.',',')+'%');
+  await syncAll();
+  renderApuracao();
+}
+/* grava o fechamento (sem diálogos). Devolve null se deu certo ou a mensagem de erro. */
+async function fecharMesExec(mes,o){
+  o=o||{};
+  if(!isAdmin()) return 'somente o administrador';
+  if(mesFechado(mes)) return 'mês já fechado';
+  const pend=lancAll().filter(l=>l.mes===mes&&l.status==='pendente').length;
+  if(pend) return pend+' pendente(s)';
+  const apu=o.apu||calcularApuracaoViva(mes), div=o.div||apuracaoDiversasViva(mes);
+  const total=o.total!==undefined?o.total:Object.values(apu).reduce((t,r)=>t+(r.total||0),0)+Object.values(div).reduce((t,r)=>t+(r.total||0),0);
   const foto=JSON.parse(JSON.stringify(cfgLive()||{}));
   const row={loja:lojaAtiva(), mes:mes, cfg:foto,
     usuarios:JSON.parse(JSON.stringify(usuariosLive())),
     resultado:{apuracao:apu, diversas:div, total:total, versao:1},
     fechado_por:SESSION.nome};
   const r=await sb.from('fechamentos').insert(row);
-  if(r.error) return toast('Não foi possível fechar: '+r.error.message, true);
-  toast(nomeMes(mes)+' fechado!');
-  await syncAll();
-  renderApuracao();
+  if(r.error) return r.error.message;
+  CACHE.fechamentos=CACHE.fechamentos||{data:[]};
+  CACHE.fechamentos.data.push(Object.assign({fechado_em:new Date().toISOString()},row));
+  /* o mês seguinte abre com o ILA padrão de abertura, se ainda não tiver ILA próprio */
+  if(o.ilaProximo){
+    const prox=proximoMes(mes), c=cfgLive();
+    if(c && !mesFechado(prox)){
+      c.ilaMeses=c.ilaMeses||{};
+      if(c.ilaMeses[prox]===undefined||c.ilaMeses[prox]===null||c.ilaMeses[prox]===''){
+        c.ilaMeses[prox]=ILA_NOVO_MES;
+        queue({file:'config',op:'full',data:c});
+      }
+    }
+  }
+  return null;
 }
 async function reabrirMes(){
   if(!isAdmin()) return;
