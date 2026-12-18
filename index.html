@@ -151,6 +151,7 @@ a{color:var(--blue)}
   <div class="hright">
     <span id="syncDot" class="dot off" title="status"></span>
     <button id="filaAviso" class="btn danger sm hidden" style="margin:0;padding:4px 10px;font-size:11px" onclick="verFila()"></button>
+    <span id="lojaArea" style="font-size:12px;opacity:.9"></span>
     <span id="userNome"></span>
     <button class="iconbtn" title="Sincronizar" onclick="syncAll(true)">🔄</button>
     <button class="iconbtn" title="Trocar senha" onclick="trocarSenha()">🔑</button>
@@ -451,6 +452,7 @@ a{color:var(--blue)}
 const $=id=>document.getElementById(id);
 function fmt(v){ return (v||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}); }
 function num(id){ return parseFloat($(id).value)||0; }
+function escH(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,7); }
 function toast(msg,err){
   const t=document.createElement('div'); t.className='toast'+(err?' err':''); t.textContent=msg;
@@ -472,6 +474,43 @@ let premioPagoSel='apagar';
 function saveLocal(){
   localStorage.setItem('mv2_cache',JSON.stringify(CACHE));
   localStorage.setItem('mv2_outbox',JSON.stringify(OUTBOX));
+}
+/* ================= LOJAS =================
+   Cada usuário pertence a uma loja; o admin pode alternar entre todas.
+   Usuários, configurações e lançamentos carregados são sempre os da loja ativa. */
+const LOJAS_PADRAO=[{id:'RP',nome:'Rio Preto',config_id:1},{id:'PP',nome:'Presidente Prudente',config_id:2}];
+let LOJAS=JSON.parse(localStorage.getItem('mv2_lojas')||'null')||LOJAS_PADRAO;
+function lojaAtiva(){
+  if(!SESSION) return 'RP';
+  if(SESSION.role==='admin'){
+    const l=localStorage.getItem('mv2_loja');
+    if(l && LOJAS.some(x=>x.id===l)) return l;
+  }
+  return SESSION.loja||'RP';
+}
+function lojaInfo(id){ return LOJAS.find(x=>x.id===(id||lojaAtiva()))||{id:id||'RP',nome:id||'Rio Preto',config_id:1}; }
+function lojaNome(id){ return lojaInfo(id).nome; }
+function cfgId(){ return lojaInfo().config_id; }
+function trocarLoja(id){
+  if(!isAdmin()||!id||id===lojaAtiva()) return;
+  if(OUTBOX.some(o=>o.file==='usuarios')) return toast('Aguarde a sincronização antes de trocar de loja', true);
+  localStorage.setItem('mv2_loja',id);
+  CACHE={usuarios:null,config:null,lancamentos:null,isc:CACHE.isc,loja:id};
+  saveLocal();
+  limparEdicao(); editId=null;
+  pintarLoja();
+  renderFormBasics(); limparForm();
+  renderTabAtual();
+  syncAll(true);
+}
+function pintarLoja(){
+  const el=$('lojaArea'); if(!el||!SESSION) return;
+  if(isAdmin() && LOJAS.length>1){
+    el.innerHTML='<select id="lojaSel" title="Loja" onchange="trocarLoja(this.value)" style="margin:0;padding:4px 8px;font-size:12px;width:auto">'+
+      LOJAS.map(l=>'<option value="'+l.id+'"'+(l.id===lojaAtiva()?' selected':'')+'>🏪 '+escH(l.nome)+'</option>').join('')+'</select>';
+  }else{
+    el.textContent='🏪 '+lojaNome();
+  }
 }
 function cfg(){ return CACHE.config?CACHE.config.data:null; }
 function usuarios(){ return CACHE.usuarios?CACHE.usuarios.data:[]; }
@@ -639,7 +678,10 @@ function lancAll(){
   OUTBOX.forEach(op=>{
     if(op.file!=='lancamentos') return;
     if(op.op==='delete') arr=arr.filter(x=>x.id!==op.id);
-    else{ const i=arr.findIndex(x=>x.id===op.record.id); if(i>=0)arr[i]=op.record; else arr.push(op.record); }
+    else{
+      if(op.record.loja && op.record.loja!==lojaAtiva()) return;
+      const i=arr.findIndex(x=>x.id===op.record.id); if(i>=0)arr[i]=op.record; else arr.push(op.record);
+    }
   });
   return arr;
 }
@@ -888,16 +930,17 @@ function rowToLanc(r){
     data:r.data, mes:r.mes, status:r.status,
     criadoPor:r.criado_por, validadoPor:r.validado_por,
     motivoRejeicao:r.motivo_rejeicao, updatedAt:Number(r.updated_at)||0
-  }, r.dados||{});
+  }, r.dados||{}, {loja:r.loja||'RP'});
 }
 function lancToRow(l){
-  const fixos=['id','tipo','vendedor','cliente','data','mes','status','criadoPor','validadoPor','motivoRejeicao','updatedAt'];
+  const fixos=['id','tipo','vendedor','cliente','data','mes','status','criadoPor','validadoPor','motivoRejeicao','updatedAt','loja'];
   const dados={};
   Object.keys(l).forEach(k=>{ if(fixos.indexOf(k)<0) dados[k]=l[k]; });
   return {id:l.id,tipo:l.tipo,vendedor:l.vendedor,cliente:l.cliente||null,
     data:l.data,mes:l.mes,status:l.status,
     criado_por:l.criadoPor||null,validado_por:l.validadoPor||null,
-    motivo_rejeicao:l.motivoRejeicao||null,updated_at:l.updatedAt||Date.now(),dados:dados};
+    motivo_rejeicao:l.motivoRejeicao||null,updated_at:l.updatedAt||Date.now(),dados:dados,
+    loja:l.loja||lojaAtiva()};
 }
 
 /* ================= SYNC ================= */
@@ -1014,8 +1057,13 @@ async function flushOutbox(){
 
   const cops=OUTBOX.filter(o=>o.file==='config');
   if(cops.length){
-    const r=await sb.from('config').update({dados:cops[cops.length-1].data}).eq('id',1);
-    if(r.error) throw r.error;
+    /* grava a última versão de cada loja que foi alterada */
+    const porLoja={};
+    cops.forEach(o=>{ porLoja[o.cfgId||1]=o.data; });
+    for(const id of Object.keys(porLoja)){
+      const r=await sb.from('config').update({dados:porLoja[id]}).eq('id',Number(id));
+      if(r.error) throw r.error;
+    }
     OUTBOX=OUTBOX.filter(o=>o.file!=='config');
   }
 
@@ -1023,7 +1071,7 @@ async function flushOutbox(){
   if(uops.length){
     for(const u of uops[uops.length-1].data){
       if(!u.id) continue;
-      const r=await sb.from('perfis').update({nome:u.nome,email:u.email,role:u.role,ativo:u.ativo!==false}).eq('id',u.id);
+      const r=await sb.from('perfis').update({nome:u.nome,email:u.email,role:u.role,ativo:u.ativo!==false,loja:u.loja||lojaAtiva()}).eq('id',u.id);
       if(r.error) throw r.error;
     }
     OUTBOX=OUTBOX.filter(o=>o.file!=='usuarios');
@@ -1048,15 +1096,26 @@ async function syncAll(manual){
   }catch(e){ falhou=true; }
 
   try{
-    const p=await sb.from('perfis').select('id,nome,email,role,ativo');
+    const lj=await sb.from('lojas').select('id,nome,config_id,ordem').order('ordem');
+    if(!lj.error && lj.data && lj.data.length){
+      LOJAS=lj.data.map(x=>({id:x.id,nome:x.nome,config_id:x.config_id}));
+      localStorage.setItem('mv2_lojas',JSON.stringify(LOJAS));
+      pintarLoja();
+    }
+  }catch(e){}
+  const loja=lojaAtiva();
+  if(CACHE.loja!==loja){ CACHE={usuarios:null,config:null,lancamentos:null,isc:CACHE.isc,loja:loja}; }
+
+  try{
+    const p=await sb.from('perfis').select('id,nome,email,role,ativo,loja').eq('loja',loja);
     if(p.error) throw p.error;
-    const lista=(p.data||[]).map(r=>({id:r.id,email:r.email,nome:r.nome,role:r.role,ativo:r.ativo}));
+    const lista=(p.data||[]).map(r=>({id:r.id,email:r.email,nome:r.nome,role:r.role,ativo:r.ativo,loja:r.loja}));
     lista.sort((a,b)=>String(a.nome||'').localeCompare(String(b.nome||''),'pt-BR'));
     CACHE.usuarios={data:lista};
   }catch(e){ falhou=true; }
 
   try{
-    const c=await sb.from('config').select('dados').eq('id',1).maybeSingle();
+    const c=await sb.from('config').select('dados').eq('id',lojaInfo(loja).config_id).maybeSingle();
     if(c.error) throw c.error;
     CACHE.config={data:(c.data&&c.data.dados)||{}};
   }catch(e){ falhou=true; }
@@ -1066,8 +1125,8 @@ async function syncAll(manual){
   try{
     const meses=mesesParaCarregar();
     const l=await sb.from('lancamentos')
-      .select('id,tipo,vendedor,cliente,data,mes,status,criado_por,validado_por,motivo_rejeicao,dados,updated_at')
-      .in('mes',meses);
+      .select('id,tipo,vendedor,cliente,data,mes,status,criado_por,validado_por,motivo_rejeicao,dados,updated_at,loja')
+      .eq('loja',loja).in('mes',meses);
     if(l.error) throw l.error;
     CACHE.lancamentos={data:(l.data||[]).map(rowToLanc), meses:meses};
   }catch(e){ falhou=true; }
@@ -1091,6 +1150,7 @@ async function syncAll(manual){
   syncing=false;
 }
 function queue(op){
+  if(op.file==='config' && op.cfgId==null) op.cfgId=cfgId();
   OUTBOX.push(op); saveLocal(); setDot('pend');
   atualizarAvisoFila();
   syncAll();
@@ -1113,6 +1173,7 @@ function ligarTempoReal(){
     .on('postgres_changes',{event:'*',schema:'public',table:'config'},syncEmBreve)
     .on('postgres_changes',{event:'*',schema:'public',table:'perfis'},syncEmBreve)
     .on('postgres_changes',{event:'*',schema:'public',table:'isc_envios'},syncEmBreve)
+    .on('postgres_changes',{event:'*',schema:'public',table:'lojas'},syncEmBreve)
     .subscribe(function(status){
       rtLigado=(status==='SUBSCRIBED');
       const d=$('syncDot');
@@ -1138,7 +1199,7 @@ async function carregarPerfil(){
   const r=await sb.from('perfis').select('*').eq('id',user.id).maybeSingle();
   if(r.error||!r.data) return null;
   if(r.data.ativo===false) return 'inativo';
-  return {id:r.data.id,email:r.data.email,nome:r.data.nome,role:r.data.role};
+  return {id:r.data.id,email:r.data.email,nome:r.data.nome,role:r.data.role,loja:r.data.loja||'RP'};
 }
 async function fazerLogin(){
   const email=$('loginEmail').value.trim().toLowerCase(), senha=$('loginSenha').value;
@@ -1166,6 +1227,7 @@ async function logout(){
   SESSION=null;
   localStorage.removeItem('mv2_cache');
   localStorage.removeItem('mv2_outbox');
+  localStorage.removeItem('mv2_loja');
   CACHE={usuarios:null,config:null,lancamentos:null}; OUTBOX=[];
   show('scrLogin');
 }
@@ -1191,6 +1253,9 @@ const TABS=[
 function entrarApp(){
   show('scrApp');
   $('userNome').textContent=SESSION.nome+' ('+(SESSION.role==='admin'?'Adm':SESSION.role==='supervisor'?'Superv.':'Vend.')+')';
+  /* dados guardados no aparelho de outra loja não podem aparecer nesta */
+  if(CACHE.loja!==lojaAtiva()){ CACHE={usuarios:null,config:null,lancamentos:null,isc:CACHE.isc,loja:lojaAtiva()}; saveLocal(); }
+  pintarLoja();
   const nav=$('navTabs');
   nav.innerHTML=TABS.filter(t=>t.roles.includes(SESSION.role)).map(t=>
     `<button data-tab="${t.id}" onclick="showTab('${t.id}')"><span class="ic">${t.ic}</span>${t.label}</button>`).join('');
@@ -1715,7 +1780,7 @@ async function pedidoDuplicado(pedido, idAtual){
   if(!navigator.onLine) return undefined;
   try{
     const r=await sb.from('lancamentos').select('id,vendedor,cliente,mes,status')
-      .eq('tipo','venda').neq('status','rejeitado').eq('dados->>pedido',p).limit(5);
+      .eq('loja',lojaAtiva()).eq('tipo','venda').neq('status','rejeitado').eq('dados->>pedido',p).limit(5);
     if(r.error) return undefined;
     const achou=(r.data||[]).find(x=>x.id!==idAtual);
     return achou?{vendedor:achou.vendedor, cliente:achou.cliente, mes:achou.mes, status:achou.status}:null;
@@ -1727,7 +1792,8 @@ async function salvarLancamento(){
   if(!vend) return toast('Sem vendedor', true);
   const antigo=editId?lancAll().find(x=>x.id===editId):null;
   let l={id:editId||uid(), tipo:tipoLanc, vendedor:vend, data, mes:data.slice(0,7),
-         status:'pendente', criadoPor:(antigo&&antigo.criadoPor)||SESSION.nome, updatedAt:Date.now()};
+         status:'pendente', criadoPor:(antigo&&antigo.criadoPor)||SESSION.nome, updatedAt:Date.now(),
+         loja:(antigo&&antigo.loja)||lojaAtiva()};
   if(antigo&&isSup()){ l.status=antigo.status; l.validadoPor=antigo.validadoPor; l.motivoRejeicao=antigo.motivoRejeicao; }
   if(tipoLanc==='venda'){
     const cli=$('fCliente').value.trim();
@@ -2528,7 +2594,7 @@ function xlsWs(rows,opt){
 }
 function dataBR(d){ return d?d.split('-').reverse().join('/'):''; }
 function cabecalho(titulo,cols){
-  return [[titulo],['Loja: Royal Enfield · Competência: '+nomeMes(mesAtual)],
+  return [[titulo],['Loja: Royal Enfield '+lojaNome()+' · Competência: '+nomeMes(mesAtual)],
           ['Emitido em '+new Date().toLocaleString('pt-BR')+' por '+(SESSION?SESSION.nome:'')],[]];
 }
 function exportarExcel(){
@@ -2744,6 +2810,8 @@ function renderAdmin(){
   if(!isAdmin()) return;
   const c=cfg(); if(!c){ $('adminArea').innerHTML='<div class="card"><p class="muted">Sem dados. Sincronize primeiro.</p></div>'; return; }
   $('adminArea').innerHTML=`
+  <div class="card" style="border-left:4px solid #f57c00"><h2>🏪 Configurações de ${escH(lojaNome())}</h2>
+    <p class="muted">Tudo o que for alterado nesta tela vale só para <b>${escH(lojaNome())}</b>. Para ajustar outra loja, troque no seletor do topo.</p></div>
   <div class="card"><h2>🏍️ Modelos de Moto</h2><div id="admMotos"></div>
     <p class="muted">Cadastre modelo + versão numa linha só (ex.: HUNTER 350 REBEL BLACK)</p>
     <div class="admin-row"><input id="novaMoto" placeholder="Modelo e versão"><button class="btn sm" onclick="admAddStr('motos','novaMoto')">＋</button></div></div>
@@ -3010,6 +3078,7 @@ function renderUsuarios(){
         ['vendedor','supervisor','admin'].map(r=>'<option value="'+r+'"'+(u.role===r?' selected':'')+'>'+
           (r==='vendedor'?'Vendedor':r==='supervisor'?'Supervisor':'Administrador')+'</option>').join('')+
       '</select>'+
+      '<label>Loja</label>'+'<select id="ue_loja_'+i+'">'+LOJAS.map(l=>'<option value="'+l.id+'"'+(l.id===(u.loja||lojaAtiva())?' selected':'')+'>'+escH(l.nome)+'</option>').join('')+'</select>'+
       '<label>Nova senha <span class="muted">(deixe vazio para não alterar)</span></label>'+
       '<input id="ue_senha_'+i+'" type="text" placeholder="mínimo 6 caracteres">'+
       '<button class="btn" onclick="usrSalvar('+i+')">Salvar alterações</button>'+
@@ -3021,7 +3090,7 @@ function renderUsuarios(){
     '</div>').join('');
 
   $('usuariosArea').innerHTML=
-  '<div class="card"><h2>👥 Equipe</h2>'+
+  '<div class="card"><h2>👥 Equipe — '+escH(lojaNome())+'</h2>'+
     '<div class="bigkpi">'+
       '<div class="k"><div class="v">'+cont('vendedor')+'</div><div class="l">Vendedores</div></div>'+
       '<div class="k"><div class="v">'+cont('supervisor')+'</div><div class="l">Supervisores</div></div>'+
@@ -3035,6 +3104,7 @@ function renderUsuarios(){
     '<label>E-mail</label><input id="nuEmail" type="email" placeholder="nome@bravick.com.br">'+
     '<label>Perfil de acesso</label>'+
     '<select id="nuRole"><option value="vendedor">Vendedor</option><option value="supervisor">Supervisor</option><option value="admin">Administrador</option></select>'+
+    '<label>Loja</label>'+'<select id="nuLoja">'+LOJAS.map(l=>'<option value="'+l.id+'"'+(l.id===(lojaAtiva())?' selected':'')+'>'+escH(l.nome)+'</option>').join('')+'</select>'+
     '<label>Senha provisória <span class="muted">(você informa à pessoa; ela troca no primeiro acesso)</span></label>'+
     '<input id="nuSenha" type="text" placeholder="mínimo 6 caracteres">'+
     '<button class="btn" onclick="usrCriar()">Cadastrar usuário</button>'+
@@ -3067,6 +3137,13 @@ async function usrSalvar(i){
     const r=await sb.from('perfis').update({role:role}).eq('id',u.id);
     if(r.error) return toast('Perfil: '+r.error.message, true);
     avisos.push('perfil atualizado');
+  }
+  const loja=$('ue_loja_'+i)?$('ue_loja_'+i).value:u.loja;
+  if(loja && loja!==(u.loja||lojaAtiva())){
+    if(!confirm('Mover '+u.nome+' para '+lojaNome(loja)+'?\n\nOs lançamentos já feitos continuam na loja atual; os próximos entram na nova.')) return;
+    const r=await sb.from('perfis').update({loja:loja}).eq('id',u.id);
+    if(r.error) return toast('Loja: '+r.error.message, true);
+    avisos.push('loja alterada para '+lojaNome(loja));
   }
   if(senha){
     const r=await sb.rpc('definir_senha',{p_user:u.id,p_senha:senha});
@@ -3110,12 +3187,16 @@ async function usrCriar(){
   const email=$('nuEmail').value.trim().toLowerCase();
   const role=$('nuRole').value;
   const senha=$('nuSenha').value;
+  const loja=$('nuLoja')?$('nuLoja').value:lojaAtiva();
   if(!nome||!email) return toast('Preencha nome e e-mail', true);
   if(senha.length<6) return toast('Defina uma senha com ao menos 6 caracteres', true);
   if(usuarios().some(u=>(u.email||'').toLowerCase()===email)) return toast('E-mail já cadastrado', true);
   $('nuMsg').textContent='Cadastrando...';
   const r=await sb.rpc('criar_usuario',{p_email:email,p_senha:senha,p_nome:nome,p_role:role});
   if(r.error){ $('nuMsg').textContent=''; return toast('Não foi possível cadastrar: '+r.error.message, true); }
+  /* coloca a pessoa na loja escolhida */
+  const rl=await sb.from('perfis').update({loja:loja}).eq('email',email);
+  if(rl.error) toast('Usuário criado, mas não foi possível definir a loja: '+rl.error.message, true);
   $('nuMsg').textContent='Usuário criado. Informe a senha à pessoa e peça para trocar no primeiro acesso (ícone 🔑 no topo).';
   $('nuNome').value=''; $('nuEmail').value=''; $('nuSenha').value='';
   toast('Usuário cadastrado!');
