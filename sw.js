@@ -1,4 +1,4 @@
-const CACHE = 'vendasroyal-v11';
+const CACHE = 'vendasroyal-v12';
 
 const ASSETS = [
   './',

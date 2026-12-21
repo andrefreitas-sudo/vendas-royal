@@ -1286,6 +1286,7 @@ async function esqueciSenha(){
 }
 async function logout(){
   desligarTempoReal();
+  ACESSO=null;
   await sb.auth.signOut();
   SESSION=null;
   localStorage.removeItem('mv2_cache');
@@ -3263,6 +3264,97 @@ function admRenderListas(){
 }
 function saveConfig(){ queue({file:'config',op:'full',data:cfgLive()}); }
 function saveUsuarios(){ queue({file:'usuarios',op:'full',data:usuarios()}); }
+/* ================= ENVIO DO ACESSO (link, login e senha) =================
+   A senha só existe aqui, na memória da tela, enquanto o cartão está aberto:
+   não é gravada no aparelho nem no banco (o banco guarda só a versão cifrada). */
+let ACESSO=null;   /* {nome,email,senha,loja,fone,novo} */
+function senhaProvisoria(){
+  const a='abcdefghjkmnpqrstuvwxyz23456789', buf=new Uint32Array(7); crypto.getRandomValues(buf);
+  return 'Royal-'+Array.from(buf).map(x=>a[x%a.length]).join('');
+}
+let SENHA_SUG='';   /* sugestão do formulário: fixa até ser usada, para a tela não trocá-la sozinha */
+function senhaSugerida(nova){ if(nova||!SENHA_SUG) SENHA_SUG=senhaProvisoria(); return SENHA_SUG; }
+function linkSistema(){ return location.origin+location.pathname.replace(/index\.html$/,''); }
+function acessoTexto(a){
+  const p=String(a.nome||'').trim().split(/\s+/)[0]||'';
+  const nome=p.charAt(0).toUpperCase()+p.slice(1).toLowerCase();
+  return 'Olá, '+nome+'! '+(a.novo?'Seu acesso ao sistema *Vendas Royal* está pronto.':'Segue seu novo acesso ao sistema *Vendas Royal*.')+'\n\n'
+    +'🏪 Loja: '+lojaNome(a.loja)+'\n'
+    +'🔗 Link: '+linkSistema()+'\n'
+    +'👤 Login: '+a.email+'\n'
+    +'🔒 Senha provisória: '+a.senha+'\n\n'
+    +'No primeiro acesso, toque na chave 🔑 no topo da tela e crie a sua própria senha.\n'
+    +'Para usar como aplicativo, abra o link no celular e escolha "Adicionar à tela inicial" no menu do navegador.';
+}
+/* devolve o número com DDD (10 ou 11 dígitos), '' se vazio ou null se inválido */
+function acessoFone(v){
+  let t=String(v||'').replace(/\D/g,'');
+  if(!t) return '';
+  if(t.length>11 && t.indexOf('55')===0) t=t.slice(2);
+  t=t.replace(/^0/,'');
+  return (t.length===10||t.length===11)?t:null;
+}
+function acessoZap(a){
+  const f=acessoFone(a.fone);
+  return 'https://wa.me/'+(f?'55'+f:'')+'?text='+encodeURIComponent(acessoTexto(a));
+}
+function acessoMail(a){
+  return 'mailto:'+encodeURIComponent(a.email)+'?subject='+encodeURIComponent('Seu acesso ao Vendas Royal')
+    +'&body='+encodeURIComponent(acessoTexto(a).replace(/\*/g,'').replace(/\n/g,'\r\n'));
+}
+function acessoHtml(){
+  const a=ACESSO; if(!a) return '';
+  return '<div class="card" id="acessoCard" style="border-left:4px solid #25a55a">'+
+    '<h2>📲 Enviar acesso — '+escH(a.nome)+'</h2>'+
+    '<label>WhatsApp da pessoa, com DDD <span class="muted">(opcional: sem número, você escolhe o contato no WhatsApp)</span></label>'+
+    '<input id="acFone" type="tel" inputmode="tel" placeholder="(18) 99999-9999" value="'+escH(a.fone||'')+'" oninput="acessoFoneMudou(this.value)">'+
+    '<p id="acAviso" class="warn"></p>'+
+    '<label>Mensagem que será enviada</label>'+
+    '<div id="acTexto" style="white-space:pre-wrap;word-break:break-word;background:#f0f7f2;border:1px solid #cfe5d6;border-radius:8px;padding:12px;font-size:14px;color:#333b43">'+escH(acessoTexto(a))+'</div>'+
+    '<button class="btn" onclick="acessoEnviarZap()">Enviar por WhatsApp</button>'+
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">'+
+      '<button class="btn sec sm" onclick="acessoCopiar()">Copiar mensagem</button>'+
+      '<button class="btn sec sm" onclick="acessoEnviarMail()">Enviar por e-mail</button>'+
+      '<button class="btn sec sm" onclick="acessoFechar()">Já enviei, fechar</button>'+
+    '</div>'+
+    '<p class="muted" style="margin-top:8px">Envie antes de fechar: a senha não fica guardada. Se perder, use <b>Gerar novo acesso</b> no cartão da pessoa.</p>'+
+  '</div>';
+}
+function acessoFoneMudou(v){
+  if(!ACESSO) return;
+  ACESSO.fone=v;
+  $('acAviso').textContent=acessoFone(v)===null?'Número incompleto: informe DDD + telefone.':'';
+}
+function acessoEnviarZap(){
+  if(!ACESSO) return;
+  if(acessoFone(ACESSO.fone)===null) return toast('WhatsApp incompleto: informe DDD + telefone', true);
+  window.open(acessoZap(ACESSO),'_blank','noopener');
+}
+function acessoEnviarMail(){ if(ACESSO) location.href=acessoMail(ACESSO); }
+async function acessoCopiar(){
+  if(!ACESSO) return;
+  try{ await navigator.clipboard.writeText(acessoTexto(ACESSO)); toast('Mensagem copiada'); }
+  catch(e){
+    const g=document.createRange(); g.selectNodeContents($('acTexto'));
+    const sel=getSelection(); sel.removeAllRanges(); sel.addRange(g);
+    toast('Texto selecionado: copie pelo menu do aparelho', true);
+  }
+}
+function acessoFechar(){ ACESSO=null; renderUsuarios(); }
+function acessoMostrar(a){
+  ACESSO=a; renderUsuarios();
+  const c=$('acessoCard'); if(c&&c.scrollIntoView) c.scrollIntoView({behavior:'smooth',block:'start'});
+}
+async function usrNovoAcesso(i){
+  const u=usuarios()[i];
+  if(u.ativo===false) return toast('Reative o acesso da pessoa antes', true);
+  if(!confirm('Gerar novo acesso para '+u.nome+'?\n\nSerá criada uma senha provisória nova e a senha atual deixa de funcionar.')) return;
+  const senha=senhaProvisoria();
+  const r=await sb.rpc('definir_senha',{p_user:u.id,p_senha:senha});
+  if(r.error) return toast('Senha: '+r.error.message, true);
+  limparEdicao();
+  acessoMostrar({nome:u.nome,email:u.email,senha:senha,loja:u.loja||lojaAtiva(),fone:'',novo:false});
+}
 /* ================= GESTÃO DE USUÁRIOS ================= */
 function renderUsuarios(){
   if(!isAdmin()) return;
@@ -3285,13 +3377,14 @@ function renderUsuarios(){
       '<input id="ue_senha_'+i+'" type="text" placeholder="mínimo 6 caracteres">'+
       '<button class="btn" onclick="usrSalvar('+i+')">Salvar alterações</button>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">'+
+        '<button class="btn sec sm" onclick="usrNovoAcesso('+i+')">📲 Gerar novo acesso</button>'+
         '<button class="btn sec sm" onclick="usrToggle('+i+')">'+(u.ativo===false?'Reativar acesso':'Desativar acesso')+'</button>'+
         '<button class="btn sec sm" onclick="usrResetSenha('+i+')">Enviar link por e-mail</button>'+
         '<button class="btn danger sm" onclick="usrExcluir('+i+')">Excluir usuário</button>'+
       '</div>'+
     '</div>').join('');
 
-  $('usuariosArea').innerHTML=
+  $('usuariosArea').innerHTML=acessoHtml()+
   '<div class="card"><h2>👥 Equipe — '+escH(lojaNome())+'</h2>'+
     '<div class="bigkpi">'+
       '<div class="k"><div class="v">'+cont('vendedor')+'</div><div class="l">Vendedores</div></div>'+
@@ -3308,8 +3401,11 @@ function renderUsuarios(){
     '<select id="nuRole"><option value="vendedor">Vendedor</option><option value="supervisor">Supervisor</option><option value="admin">Administrador</option></select>'+
     '<label>Loja</label>'+'<select id="nuLoja">'+LOJAS.map(l=>'<option value="'+l.id+'"'+(l.id===(lojaAtiva())?' selected':'')+'>'+escH(l.nome)+'</option>').join('')+'</select>'+
     '<label>Senha provisória <span class="muted">(você informa à pessoa; ela troca no primeiro acesso)</span></label>'+
-    '<input id="nuSenha" type="text" placeholder="mínimo 6 caracteres">'+
-    '<button class="btn" onclick="usrCriar()">Cadastrar usuário</button>'+
+    '<div class="admin-row"><input id="nuSenha" type="text" placeholder="mínimo 6 caracteres" value="'+senhaSugerida()+'">'+
+      '<button class="btn sec sm" onclick="$(\'nuSenha\').value=senhaSugerida(true)">Gerar outra</button></div>'+
+    '<label>WhatsApp com DDD <span class="muted">(opcional, para enviar o acesso)</span></label>'+
+    '<input id="nuFone" type="tel" inputmode="tel" placeholder="(18) 99999-9999">'+
+    '<button class="btn" onclick="usrCriar()">Cadastrar e preparar acesso</button>'+
     '<p id="nuMsg" class="muted" style="margin-top:8px"></p>'+
   '</div>';
 }
@@ -3350,11 +3446,12 @@ async function usrSalvar(i){
   if(senha){
     const r=await sb.rpc('definir_senha',{p_user:u.id,p_senha:senha});
     if(r.error) return toast('Senha: '+r.error.message, true);
-    avisos.push('senha definida — informe à pessoa');
+    avisos.push('senha definida — envie o acesso pelo cartão no topo');
   }
   if(!avisos.length) return toast('Nada foi alterado');
   await syncAll();
-  renderUsuarios();
+  if(senha) acessoMostrar({nome:nome,email:email,senha:senha,loja:loja||lojaAtiva(),fone:'',novo:false});
+  else renderUsuarios();
   alert('Alterações salvas:\n\n• '+avisos.join('\n• '));
 }
 async function usrExcluir(i){
@@ -3392,6 +3489,8 @@ async function usrCriar(){
   const loja=$('nuLoja')?$('nuLoja').value:lojaAtiva();
   if(!nome||!email) return toast('Preencha nome e e-mail', true);
   if(senha.length<6) return toast('Defina uma senha com ao menos 6 caracteres', true);
+  const fone=$('nuFone').value.trim();
+  if(acessoFone(fone)===null) return toast('WhatsApp incompleto: informe DDD + telefone', true);
   if(usuarios().some(u=>(u.email||'').toLowerCase()===email)) return toast('E-mail já cadastrado', true);
   $('nuMsg').textContent='Cadastrando...';
   const r=await sb.rpc('criar_usuario',{p_email:email,p_senha:senha,p_nome:nome,p_role:role});
@@ -3399,11 +3498,13 @@ async function usrCriar(){
   /* coloca a pessoa na loja escolhida */
   const rl=await sb.from('perfis').update({loja:loja}).eq('email',email);
   if(rl.error) toast('Usuário criado, mas não foi possível definir a loja: '+rl.error.message, true);
-  $('nuMsg').textContent='Usuário criado. Informe a senha à pessoa e peça para trocar no primeiro acesso (ícone 🔑 no topo).';
-  $('nuNome').value=''; $('nuEmail').value=''; $('nuSenha').value='';
-  toast('Usuário cadastrado!');
+  $('nuMsg').textContent='';
+  $('nuNome').value=''; $('nuEmail').value=''; $('nuSenha').value=''; $('nuFone').value=''; SENHA_SUG='';
+  limparEdicao();
+  toast('Usuário cadastrado! Envie o acesso.');
+  ACESSO={nome:nome,email:email,senha:senha,loja:rl.error?'RP':loja,fone:fone,novo:true};
   await syncAll();
-  renderUsuarios();
+  acessoMostrar(ACESSO);
 }
 function admToggleAtivo(i){
   usuarios()[i].ativo=usuarios()[i].ativo===false;
