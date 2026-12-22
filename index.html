@@ -1059,6 +1059,22 @@ document.addEventListener('focusin', function(e){
 
 function setDot(cls){ const d=$('syncDot'); if(d){d.className='dot '+cls;} }
 let ultimoErroEnvio=null;
+/* ---------- CADASTRO ÚNICO DE MOTOS E BANCOS ----------
+   Estes itens da configuração são iguais em TODAS as lojas. Só são gravados pela
+   operação 'catalogo', que atualiza todas; ao salvar o restante da configuração de
+   uma loja, vale sempre o cadastro que está no banco (um aparelho desatualizado
+   não desfaz uma moto ou banco cadastrado por outro). */
+const CATALOGO=['motos','bancos','ccExcecoes'];
+async function gravarConfig(id, montar){
+  const a=await sb.from('config').select('dados').eq('id',Number(id)).maybeSingle();
+  if(a.error) throw a.error;
+  if(!a.data) return;
+  const r=await sb.from('config').update({dados:montar(a.data.dados||{})}).eq('id',Number(id));
+  if(r.error) throw r.error;
+}
+function soCatalogo(d){ const o={}; CATALOGO.forEach(k=>{ if(d&&d[k]!==undefined) o[k]=d[k]; }); return o; }
+function saveCatalogo(){ queue({file:'catalogo',op:'full',data:JSON.parse(JSON.stringify(soCatalogo(cfgLive())))}); }
+function saveLista(lista){ if(CATALOGO.indexOf(lista)>=0) saveCatalogo(); else saveConfig(); }
 function itensNaFila(){ return OUTBOX.filter(o=>o.file==='lancamentos').length; }
 function atualizarAvisoFila(){
   const b=$('filaAviso'); if(!b) return;
@@ -1111,10 +1127,16 @@ async function flushOutbox(){
     const porLoja={};
     cops.forEach(o=>{ porLoja[o.cfgId||1]=o.data; });
     for(const id of Object.keys(porLoja)){
-      const r=await sb.from('config').update({dados:porLoja[id]}).eq('id',Number(id));
-      if(r.error) throw r.error;
+      await gravarConfig(id, srv=>Object.assign({},porLoja[id],soCatalogo(srv)));
     }
-    OUTBOX=OUTBOX.filter(o=>o.file!=='config');
+    OUTBOX=OUTBOX.filter(o=>cops.indexOf(o)<0);
+  }
+
+  const kops=OUTBOX.filter(o=>o.file==='catalogo');
+  if(kops.length){
+    const cat=soCatalogo(kops[kops.length-1].data);
+    for(const l of LOJAS) await gravarConfig(l.config_id, srv=>Object.assign({},srv,cat));
+    OUTBOX=OUTBOX.filter(o=>kops.indexOf(o)<0);
   }
 
   const uops=OUTBOX.filter(o=>o.file==='usuarios');
@@ -3005,13 +3027,13 @@ function renderAdmin(){
   const c=cfg(); if(!c){ $('adminArea').innerHTML='<div class="card"><p class="muted">Sem dados. Sincronize primeiro.</p></div>'; return; }
   $('adminArea').innerHTML=`
   <div class="card" style="border-left:4px solid #f57c00"><h2>🏪 Configurações de ${escH(lojaNome())}</h2>
-    <p class="muted">Tudo o que for alterado nesta tela vale só para <b>${escH(lojaNome())}</b>. Para ajustar outra loja, troque no seletor do topo.</p></div>
-  <div class="card"><h2>🏍️ Modelos de Moto</h2><div id="admMotos"></div>
+    <p class="muted">Tudo o que for alterado nesta tela vale só para <b>${escH(lojaNome())}</b>, exceto <b>modelos de moto</b> e <b>bancos</b>, que são um cadastro único de todas as lojas. Para ajustar outra loja, troque no seletor do topo.</p></div>
+  <div class="card"><h2>🏍️ Modelos de Moto <span class="chip blue">todas as lojas</span></h2><div id="admMotos"></div>
     <p class="muted">Cadastre modelo + versão numa linha só (ex.: HUNTER 350 REBEL BLACK)</p>
     <div class="admin-row"><input id="novaMoto" placeholder="Modelo e versão"><button class="btn sm" onclick="admAddStr('motos','novaMoto')">＋</button></div></div>
-  <div class="card"><h2>🏦 Bancos de Financiamento</h2><div id="admBancos"></div>
+  <div class="card"><h2>🏦 Bancos de Financiamento <span class="chip blue">todas as lojas</span></h2><div id="admBancos"></div>
     <div class="admin-row"><input id="novoBanco" placeholder="Nome do banco"><button class="btn sm" onclick="admAddBanco()">＋</button></div>
-    <h3>Retornos (R0–R5)</h3>
+    <h3>Retornos (R0–R5) — só ${escH(lojaNome())}</h3>
     <p class="muted">% de retorno sobre o valor financiado (cada R = 1,2%)</p>
     <div id="admRetornos"></div>
     <h3>Cadeia de cálculo do financiamento</h3>
@@ -3202,7 +3224,7 @@ function admRmVendInt(i){
 function admSetCC(moto,v){
   const c=cfg(); c.ccExcecoes=c.ccExcecoes||{};
   c.ccExcecoes[moto]=parseInt(v,10)||0;
-  saveConfig(); admRenderListas();
+  saveCatalogo(); admRenderListas();
 }
 function admRenderListas(){
   const c=cfg();
@@ -3516,18 +3538,23 @@ function admAddStr(lista,inputId){
   const v=$(inputId).value.trim(); if(!v) return;
   const c=cfg(); c[lista]=c[lista]||[];
   c[lista].push(v); $(inputId).value='';
-  saveConfig(); admRenderListas(); renderFormBasics();
+  saveLista(lista); admRenderListas(); renderFormBasics();
 }
-function admEditStr(lista,i,v){ cfg()[lista][i]=v; saveConfig(); renderFormBasics(); }
-function admRmStr(lista,i){ cfg()[lista].splice(i,1); saveConfig(); admRenderListas(); renderFormBasics(); }
+function admEditStr(lista,i,v){ cfg()[lista][i]=v; saveLista(lista); renderFormBasics(); }
+function admRmStr(lista,i){
+  const x=cfg()[lista][i];
+  if(CATALOGO.indexOf(lista)>=0 && !confirm('Remover '+((x&&x.nome)||x)+' de TODAS as lojas?'
+    +(lista==='bancos'?'\n\nVendas dos meses abertos financiadas por este banco passam a mostrar "?" no lugar do nome.':'\n\nAs vendas já lançadas continuam com o modelo.'))) return;
+  cfg()[lista].splice(i,1); saveLista(lista); admRenderListas(); renderFormBasics();
+}
 function admAddBanco(){
   const n=$('novoBanco').value.trim();
   if(!n) return;
   cfg().bancos.push({id:uid(),nome:n.toUpperCase()});
   $('novoBanco').value='';
-  saveConfig(); admRenderListas();
+  saveCatalogo(); admRenderListas();
 }
-function admEditBanco(i,campo,v){ cfg().bancos[i][campo]=v.toUpperCase(); saveConfig(); }
+function admEditBanco(i,campo,v){ cfg().bancos[i][campo]=v.toUpperCase(); saveCatalogo(); }
 function admEditRetorno(r,v){ const c=cfg(); c.retornos=retornos(); c.retornos[r]=parseFloat(v)||0; saveConfig(); }
 function admAddDoc(){
   const n=$('novaDocNome').value.trim();
