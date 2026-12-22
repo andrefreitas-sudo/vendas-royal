@@ -396,7 +396,8 @@ a{color:var(--blue)}
       </div>
       <label>ILA do mês (%) — desconto sobre o retorno do financiamento</label>
       <input type="number" step="0.01" id="ilaMes" onchange="salvarIlaMes()">
-      <p class="muted" style="margin-top:6px">DSR = comissão × (domingos+feriados ÷ dias úteis).<br>
+      <p class="muted" style="margin-top:6px">O mês abre com ILA de 28%, que vale até o administrador alterar.<br>
+      DSR = comissão × (domingos+feriados ÷ dias úteis).<br>
       Financiamento: retorno bruto → −ILA → −imposto <span id="infoImposto"></span>% → comissão do vendedor <span id="infoComFin"></span>% do líquido.<br>
       Somente lançamentos <b>validados</b> entram na apuração.</p>
     </div>
@@ -596,7 +597,7 @@ function retornos(){ return (cfg()&&cfg().retornos)||{R0:0,R1:1.2,R2:2.4,R3:3.6,
 function ilaDoMes(mes){
   const c=cfg()||{};
   const v=(c.ilaMeses||{})[mes];
-  return v!==undefined&&v!==null?v:(c.ilaPadrao!==undefined?c.ilaPadrao:26.05);
+  return v!==undefined&&v!==null?v:(c.ilaPadrao!==undefined?c.ilaPadrao:ILA_NOVO_MES);
 }
 function impostoFin(){ const c=cfg()||{}; return c.impostoFin!==undefined?c.impostoFin:14.25; }
 function pctComVendFin(){ const c=cfg()||{}; return c.pctComissaoVendFin!==undefined?c.pctComissaoVendFin:10; }
@@ -2298,7 +2299,7 @@ function salvarDsrMes(){
   renderApuracao();
 }
 function salvarIlaMes(){
-  if(!isSup()) return;
+  if(!isAdmin()){ toast('Somente o administrador altera o ILA', true); return renderApuracao(); }
   if(mesFechado(mesAtual)){ toast(avisoFechado(), true); return renderApuracao(); }
   const c=cfgLive();
   c.ilaMeses=c.ilaMeses||{};
@@ -2620,7 +2621,8 @@ function renderApuracao(){
   $('ilaMes').value=ilaDoMes(mesAtual);
   $('infoImposto').textContent=impostoFin();
   $('infoComFin').textContent=pctComVendFin();
-  $('dsrDomFer').disabled=$('dsrUteis').disabled=$('ilaMes').disabled=(!isSup()||mesFechado(mesAtual));
+  $('dsrDomFer').disabled=$('dsrUteis').disabled=(!isSup()||mesFechado(mesAtual));
+  $('ilaMes').disabled=(!isAdmin()||mesFechado(mesAtual));   /* ILA: só o administrador */
   $('exportCard').classList.toggle('hidden',!isSup());
   const res=calcularApuracao(mesAtual);
   const c=cfg()||{};
@@ -3015,7 +3017,7 @@ function renderAdmin(){
     <h3>Cadeia de cálculo do financiamento</h3>
     <p class="muted">Retorno bruto → −ILA% → −imposto% → comissão do vendedor % sobre o líquido</p>
     <label>ILA padrão (%) — usado quando o mês não tiver lançamento próprio</label>
-    <input type="number" step="0.01" value="${c.ilaPadrao!==undefined?c.ilaPadrao:26.05}" onchange="admSet('ilaPadrao',this.value)">
+    <input type="number" step="0.01" value="${c.ilaPadrao!==undefined?c.ilaPadrao:ILA_NOVO_MES}" onchange="admSet('ilaPadrao',this.value)">
     <label>Imposto (%)</label>
     <input type="number" step="0.01" value="${c.impostoFin!==undefined?c.impostoFin:14.25}" onchange="admSet('impostoFin',this.value)">
     <label>Comissão do vendedor sobre o líquido (%)</label>
